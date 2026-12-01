@@ -206,6 +206,10 @@ export const template: Messages['template'] = {
     saveDefaultFontFailed: 'Could not save the default font',
     appliedToOthers: 'Applied {scope} to the other {count} photos',
     skippedIncomplete: 'Skipped {count} photos with incomplete presets',
+    exportFailed: 'Export failed — no file was written',
+    exportPartialFailed: '{count} exports failed; the rest were saved',
+    exportCancelled: 'Export cancelled — {count} photos saved',
+    exifRetainFailed: 'Some images did not keep the original EXIF (no metadata in the output)',
   },
   background: {
     mode: {

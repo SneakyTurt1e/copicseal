@@ -36,12 +36,18 @@ export interface ImportPhotoOptions {
 }
 
 export interface ExportServiceContract {
+  /**
+   * 按档位导出当前画面。
+   *
+   * 返回各档位的落盘结果而不是 void：用户在保存对话框点取消、
+   * 或某个档位失败时，调用方需要据此决定提示什么，不能一律当成功。
+   */
   exportSingle(
     element: HTMLElement,
     options: ExportOptions,
-    sourcePath?: string,
+    sourcePath?: string | File,
     context?: ExportRunContext,
-  ): Promise<void>;
+  ): Promise<{ written: number; skipped: number; failed: number; exifDropped: number }>;
   createExportTask(total: number): string;
   getExportTaskState(
     taskId: string,

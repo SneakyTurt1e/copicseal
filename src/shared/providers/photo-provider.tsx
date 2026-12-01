@@ -91,6 +91,12 @@ export const PhotoProvider: FC<{ children: ReactNode }> = ({ children }) => {
     photoCountRef.current = photos.length;
   }, [photos.length]);
 
+  // 同理兜住列表本身：更新选中项要先看「删完之后还剩几张」
+  const photosRef = useRef<ImportedPhoto[]>([]);
+  useEffect(() => {
+    photosRef.current = photos;
+  }, [photos]);
+
   useEffect(() => () => releaseSessionAssets(sessionId), [sessionId]);
 
   const addPhotos = useCallback((newPhotos: ImportedPhoto[]) => {
@@ -110,16 +116,18 @@ export const PhotoProvider: FC<{ children: ReactNode }> = ({ children }) => {
     }
 
     const removing = new Set(ids);
-    setPhotos((prev) => {
-      const firstIndex = prev.findIndex((photo) => removing.has(photo.id));
-      const next = prev.filter((photo) => !removing.has(photo.id));
-      if (firstIndex !== -1 && next.length > 0) {
-        setCurrentIndex(Math.min(firstIndex, next.length - 1));
-      } else if (next.length === 0) {
-        setCurrentIndex(0);
-      }
-      return next;
-    });
+    // 先按当前快照把「删完之后该选哪一张」算出来，再分别提交两个 state。
+    // 在 setPhotos 的 updater 里调 setCurrentIndex 有两个毛病：updater 必须是纯函数
+    // （StrictMode 会跑两次），以及渲染期更新另一个 state 会触发 React 警告。
+    const prev = photosRef.current;
+    const firstIndex = prev.findIndex((photo) => removing.has(photo.id));
+    const remaining = prev.filter((photo) => !removing.has(photo.id)).length;
+
+    setPhotos((current) => current.filter((photo) => !removing.has(photo.id)));
+
+    if (firstIndex !== -1) {
+      setCurrentIndex(remaining > 0 ? Math.min(firstIndex, remaining - 1) : 0);
+    }
   }, []);
 
   const removePhoto = useCallback(

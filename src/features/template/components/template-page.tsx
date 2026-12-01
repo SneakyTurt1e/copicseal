@@ -685,6 +685,12 @@ export function TemplatePage() {
   // 导出入口在顶栏，状态放页面级，保证按钮的转圈与禁用是同一份
   const [exporting, setExporting] = useState<ExportMode | null>(null);
   const otherPhotoCount = Math.max(photos.length - (currentPhoto ? 1 : 0), 0);
+  // 收尾时用「导出流程切过的那张」和当前选中项比对，判断用户是否中途自己切过图
+  const currentIndexRef = useRef(currentIndex);
+
+  useEffect(() => {
+    currentIndexRef.current = currentIndex;
+  }, [currentIndex]);
 
   /**
    * 启动时把设置里存的「默认档位」与「全局字体」装进 store。
@@ -804,6 +810,28 @@ export function TemplatePage() {
   });
 
   /**
+   * 等到预览真的换成新照片。
+   *
+   * `setCurrentIndex` 只是排了一次 React 更新，DOM 里 `[data-co-photo]` 的 src
+   * 何时换成新图并不确定；定长 sleep 在慢机器/大图上抓到的就是上一张。
+   * 这里轮询 src 变化，最多等 `timeoutMs`，超时也继续（宁可抓旧的也比整批卡住好）。
+   */
+  const waitForPhotoSwitch = async (previousSrc: string | null, timeoutMs = 2000) => {
+    const deadline = performance.now() + timeoutMs;
+    for (;;) {
+      const src = previewRef.current?.querySelector('[data-co-photo]')?.getAttribute('src') ?? null;
+      if (src && src !== previousSrc) {
+        return;
+      }
+      if (performance.now() >= deadline) {
+        console.warn('[export] 等待预览切图超时，按当前画面继续');
+        return;
+      }
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+    }
+  };
+
+  /**
    * 切换全局字体。
    *
    * 全局字体是「新导入与没单独调过的图片用哪个字体」，因此只写配置里的默认值；
@@ -852,13 +880,24 @@ export function TemplatePage() {
       const outputDir = await resolveExportDirectory();
       await waitForImages(previewRef.current);
       await prepareElementForSnapshot(previewRef.current);
-      await exportSingle(
+      const outcome = await exportSingle(
         previewRef.current,
         options,
         currentPhoto?.sourceFile ?? currentPhoto?.path,
         createRunContext(currentPhoto?.name, outputDir, config.background),
       );
+      // 只有真的写出文件才算成功：用户在保存对话框点取消、或某个档位抓图失败时，
+      // 原来这里照样弹「已导出到 …」，用户按提示去目录里找不到文件。
+      if (outcome.written === 0) {
+        if (outcome.failed > 0) {
+          toast.error(t('template.toast.exportFailed'));
+        }
+        return;
+      }
       notifyExportedDirectory(outputDir);
+      if (outcome.exifDropped > 0) {
+        toast.warning(t('template.toast.exifRetainFailed'));
+      }
     } catch (error) {
       notifyExportFailed(error);
     } finally {
@@ -873,6 +912,7 @@ export function TemplatePage() {
     }
 
     const originalIndex = currentIndex;
+    let lastTouchedIndex = originalIndex;
 
     setCapturing(true);
     setImportSelectionSuspended(true);
@@ -900,8 +940,11 @@ export function TemplatePage() {
       ).join(' ');
       let skipped = 0;
       let exported = 0;
+      let failedCount = 0;
+      let exifDropped = 0;
+      let cancelled = false;
 
-      await runScheduledExports({
+      const scheduleResult = await runScheduledExports({
         items: photos,
         runner: async (photo, index) => {
           const photoConfig = getTemplatePhotoConfig(photo.id);
@@ -911,9 +954,14 @@ export function TemplatePage() {
             return;
           }
 
-          // 先切到目标照片，预览会按它自己的模板与参数重渲染
+          // 先切到目标照片，预览会按它自己的模板与参数重渲染。
+          // 不能靠定长 sleep：`setCurrentIndex` 是异步提交，120ms 后
+          // previewRef 里可能还是上一张，于是抓图抓到旧画面、却用新照片的名字存盘。
+          const previousPhotoSrc =
+            previewRef.current?.querySelector('[data-co-photo]')?.getAttribute('src') ?? null;
+          lastTouchedIndex = index;
           setCurrentIndex(index);
-          await new Promise((resolve) => setTimeout(resolve, 120));
+          await waitForPhotoSwitch(previousPhotoSrc);
           // EXIF 未就绪就抓图，模板里的机型与拍摄参数会是空的
           await ensurePhotoExif(photo);
           if (!previewRef.current) {
@@ -921,18 +969,30 @@ export function TemplatePage() {
           }
           await waitForImages(previewRef.current);
           await prepareElementForSnapshot(previewRef.current);
-          await exportSingle(
+          const outcome = await exportSingle(
             previewRef.current,
             { ...options, presets },
             photo.sourceFile ?? photo.path,
             createRunContext(photo.name, outputDir, photoConfig.background, batchFontText),
           );
-          exported += 1;
+          exported += outcome.written;
+          failedCount += outcome.failed;
+          exifDropped += outcome.exifDropped;
         },
       });
 
+      cancelled = scheduleResult.cancelled;
       if (skipped > 0) {
         toast.warning(t('template.toast.skippedIncomplete', { count: skipped }));
+      }
+      if (failedCount > 0) {
+        toast.error(t('template.toast.exportPartialFailed', { count: failedCount }));
+      }
+      if (exifDropped > 0) {
+        toast.warning(t('template.toast.exifRetainFailed'));
+      }
+      if (cancelled) {
+        toast.info(t('template.toast.exportCancelled', { count: exported }));
       }
       if (exported > 0) {
         notifyExportedDirectory(outputDir);
@@ -942,7 +1002,12 @@ export function TemplatePage() {
     } finally {
       setCapturing(false);
       setImportSelectionSuspended(false);
-      setCurrentIndex(originalIndex);
+      // 只有「当前选中的仍然是导出流程自己切的那张」才回滚：
+      // 导出期间左侧素材栏是可以点的，无条件 setCurrentIndex(originalIndex)
+      // 会把用户主动切过去的照片弹回去，看起来像点了没反应。
+      if (currentIndexRef.current === lastTouchedIndex) {
+        setCurrentIndex(originalIndex);
+      }
     }
   };
 

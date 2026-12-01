@@ -40,8 +40,16 @@ const files: WebFileProvider = {
     const anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = fileName;
+    anchor.rel = 'noopener';
+    // 必须真的挂进文档：Firefox 里未插入文档的 <a> 调 click() 不触发下载
+    document.body.appendChild(anchor);
     anchor.click();
-    URL.revokeObjectURL(url);
+    // 同步 revoke 会把「还没开始的下载」直接掐掉（Firefox 尤其明显），
+    // 等下一轮事件循环再释放 URL 并移除节点。
+    setTimeout(() => {
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    }, 1000);
   },
 
   toUrl(file) {

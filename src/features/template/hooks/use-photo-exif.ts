@@ -28,9 +28,31 @@ function resolveExifSource(photo: ImportedPhoto): string | File | undefined {
  * 避免对同一张图片重复解析（Web 端 ExifTool WASM 解析开销较大）。
  */
 const exifCache = new Map<string, Promise<ExifData | null>>();
+/** 缓存条目上限：会话里反复导入不同图片时不至于无限增长 */
+const EXIF_CACHE_LIMIT = 64;
+
+/**
+ * 缓存键必须带上「读的是哪个源」。
+ *
+ * `replacePhoto` 换图时会保留原 id（见 photo-provider），只按 id 建键就会把
+ * 上一张图的机型、镜头、快门原样搬到新图上，而且永不刷新。
+ */
+function exifCacheKey(photoId: string, source: string | File): string {
+  return `${photoId}\u0000${typeof source === 'string' ? source : (source.name ?? '')}${typeof source === 'string' ? '' : `:${source.size}:${source.lastModified}`}`;
+}
+
+/** 换图后清掉该 id 的所有旧键，让下一次读重新解析。 */
+export function invalidatePhotoExif(photoId: string) {
+  for (const key of exifCache.keys()) {
+    if (key.startsWith(`${photoId}\u0000`)) {
+      exifCache.delete(key);
+    }
+  }
+}
 
 function resolveExif(photoId: string, source: string | File): Promise<ExifData | null> {
-  const cached = exifCache.get(photoId);
+  const key = exifCacheKey(photoId, source);
+  const cached = exifCache.get(key);
   if (cached) {
     return cached;
   }
@@ -38,10 +60,16 @@ function resolveExif(photoId: string, source: string | File): Promise<ExifData |
   const promise = readExifSource(source).catch((error) => {
     // 读取失败时移除缓存，切换回该图片时允许重试，同时输出日志便于排查。
     console.warn('[exif] 读取失败:', error);
-    exifCache.delete(photoId);
+    exifCache.delete(key);
     return null;
   });
-  exifCache.set(photoId, promise);
+  if (exifCache.size >= EXIF_CACHE_LIMIT) {
+    const oldest = exifCache.keys().next();
+    if (!oldest.done) {
+      exifCache.delete(oldest.value);
+    }
+  }
+  exifCache.set(key, promise);
   return promise;
 }
 

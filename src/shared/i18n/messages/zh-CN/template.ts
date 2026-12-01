@@ -201,6 +201,10 @@ export const template = {
     saveDefaultFontFailed: '保存默认字体失败',
     appliedToOthers: '已把{scope}应用到其余 {count} 张照片',
     skippedIncomplete: '{count} 张照片的档位不完整，已跳过',
+    exportFailed: '导出失败，没有文件被写出',
+    exportPartialFailed: '{count} 次导出失败，其余已保存',
+    exportCancelled: '已取消导出，共保存 {count} 张',
+    exifRetainFailed: '部分图片未能携带原图 EXIF（导出图里没有元数据）',
   },
   background: {
     mode: {

@@ -43,8 +43,37 @@ async function blobToBytes(blob: Blob): Promise<Uint8Array> {
   return new Uint8Array(buf);
 }
 
-/** 同一批导出里画布文字往往不变，子集化结果按「字体栈 + 文字」缓存，省掉重复解析 */
+/**
+ * 同一批导出里画布文字往往不变，子集化结果按「字体栈 + 字符集合」缓存，省掉重复解析。
+ *
+ * 上限必须存在：key 里含画布全文，用户每改一个字就是一个新条目，
+ * 子集字体本身又是几十到几百 KB 的 base64，无上限的 Map 会让长会话内存一路涨。
+ */
 const snapshotFontCache = new Map<string, LocalFont[]>();
+const SNAPSHOT_FONT_CACHE_LIMIT = 24;
+
+function rememberSnapshotFonts(key: string, fonts: LocalFont[]) {
+  if (snapshotFontCache.size >= SNAPSHOT_FONT_CACHE_LIMIT) {
+    // Map 保持插入顺序，删掉最老的一条即可（近似 FIFO）
+    const oldest = snapshotFontCache.keys().next();
+    if (!oldest.done) {
+      snapshotFontCache.delete(oldest.value);
+    }
+  }
+  snapshotFontCache.set(key, fonts);
+}
+
+/**
+ * 归一化缓存用的文本：去重 + 排序。
+ *
+ * 子集化只关心「用到了哪些字符」，与顺序无关；不排序的话批量导出里
+ * 「A B」和「B A」会算成两个 key，缓存等于没有。
+ */
+function normalizeSubsetText(text: string): string {
+  return Array.from(new Set(Array.from(text)))
+    .sort()
+    .join('');
+}
 
 /**
  * 通用字体族：它们由引擎自己解析，没有可查的字型文件，不必浪费一次平台查询。
@@ -111,7 +140,7 @@ async function resolveSnapshotFonts(element: HTMLElement, extraText = ''): Promi
 
   // 额外字符并进同一份文本：批量导出时各张图文字不同，但并集一致 → 缓存命中同一个子集
   const text = `${element.textContent ?? ''}${extraText}`;
-  const cacheKey = `${families.join('|')}\u0000${text}`;
+  const cacheKey = `${families.join('|')}\u0000${normalizeSubsetText(text)}`;
   const cached = snapshotFontCache.get(cacheKey);
   if (cached) {
     return cached;
@@ -144,7 +173,7 @@ async function resolveSnapshotFonts(element: HTMLElement, extraText = ''): Promi
     return [];
   }
 
-  snapshotFontCache.set(cacheKey, fonts);
+  rememberSnapshotFonts(cacheKey, fonts);
   return fonts;
 }
 
@@ -203,12 +232,18 @@ async function captureElement(
   const fmt = toSnapdomFormat(preset.format);
   const scale = Math.max(preset.scale || 1, 1);
   // 快照会把图片内联进 SVG；原图过大时（照片背景会让同一张图内联两次）WebKit 会整块丢弃，
-  // 因此先压到本次导出实际需要的分辨率，抓完再还原
-  const restoreImages = await capEmbeddedImages(element, { scale });
+  // 因此先压到本次导出实际需要的分辨率，抓完再还原。
+  //
+  // 还原函数必须先声明成 no-op 再赋值：它内部会改写**活着的预览 DOM**，
+  // 一旦 capEmbeddedImages 自己抛错（读到一半被取消、blob 解码失败），
+  // 原来那种「try 之外先 await」的写法会让 finally 根本没有还原函数可用，
+  // 预览就永久停在降采样后的 data URL 上。
+  let restoreImages: () => void = () => undefined;
 
   let primedFonts: FontFace[] = [];
 
   try {
+    restoreImages = await capEmbeddedImages(element, { scale });
     // 字体必须显式内联：snapdom 默认不嵌入字体，快照里的文字会退回到默认字体；
     // 还要先在主文档里预热，否则 WebKit 会按回退字体的宽度排版（见 primeSnapshotFonts）
     const localFonts = await resolveSnapshotFonts(element, context?.extraFontText);
@@ -348,25 +383,30 @@ async function saveBytes(
   fileName: string,
   extension: string,
   outputDir?: string | null,
-) {
+): Promise<boolean> {
   if (!isNativeWindowAvailable()) {
     const buffer = new ArrayBuffer(bytes.byteLength);
     new Uint8Array(buffer).set(bytes);
     await webFiles.save(new Blob([buffer]), fileName);
-    return;
+    return true;
   }
 
   if (outputDir) {
-    await writeBinaryFile(`${outputDir}/${fileName}`, Array.from(bytes));
-    return;
+    // 用 path 拼接而不是 `\${outputDir}/\${fileName}`：Windows 上会让正斜杠与反斜杠混在一起，
+    // 某些路径校验严格的接口会直接拒绝。目录由 Rust 侧负责补建。
+    const separator = outputDir.endsWith('/') || outputDir.endsWith('\\') ? '' : '/';
+    await writeBinaryFile(`${outputDir}${separator}${fileName}`, Array.from(bytes));
+    return true;
   }
 
   const filePath = await saveImageDialog(fileName, extension);
   if (!filePath) {
-    return;
+    // 用户在保存对话框里点了取消：这不是「导出成功」
+    return false;
   }
 
   await writeBinaryFile(filePath, Array.from(bytes));
+  return true;
 }
 
 export function createExportTask(total: number) {
@@ -381,6 +421,11 @@ export function createExportTask(total: number) {
 
 export function getExportTaskState(taskId: string): ExportTaskState | null {
   return exportTasks.get(taskId) ?? null;
+}
+
+/** 批次结束后清掉任务记录（任务表原来只增不减）。 */
+export function disposeExportTask(taskId: string) {
+  exportTasks.delete(taskId);
 }
 
 export function cancelExportTask(taskId: string) {
@@ -401,36 +446,75 @@ export function cancelExportTask(taskId: string) {
  * 注意：`options.dpi` 目前只承载语义，尚未写入 EXIF——后端没有分辨率写入命令，
  * `src-tauri/src/exif.rs` 只做「原图 EXIF 段搬运 + 宽高/朝向对齐」。
  */
+export interface ExportPresetOutcome {
+  /** 真正写进磁盘的档位数 */
+  written: number;
+  /** 用户取消保存对话框而跳过的档位数 */
+  skipped: number;
+  /** 抓图 / 写盘失败的档位数 */
+  failed: number;
+  /** 勾了「携带原图 EXIF」但没能带上的档位数 */
+  exifDropped: number;
+}
+
 export async function exportSingle(
   element: HTMLElement,
   options: ExportOptions,
   source?: string | File,
   context?: ExportRunContext,
-): Promise<void> {
+): Promise<ExportPresetOutcome> {
   const baseName = context?.baseName?.trim() || 'copicseal-export';
   const used = new Set<string>();
+  const outcome: ExportPresetOutcome = { written: 0, skipped: 0, failed: 0, exifDropped: 0 };
 
   for (const preset of options.presets) {
-    let bytes = await captureElement(element, preset, options, context);
-    const fileName = buildFileName(baseName, preset, used);
+    try {
+      let bytes = await captureElement(element, preset, options, context);
+      const fileName = buildFileName(baseName, preset, used);
 
-    if (options.preserveExif && preset.format === 'jpeg' && source) {
-      try {
-        if (source instanceof File) {
-          bytes = await writeExifSource(source, bytes, fileName);
-        } else {
-          // 原图的 EXIF 段整段搬过来，但把宽高/朝向对齐到这张导出画面（缩略图链会被丢掉）
-          const exifSeg = await extractJpegExif(source);
-          const result = await insertJpegExif(Array.from(bytes), exifSeg, true);
-          bytes = new Uint8Array(result);
+      if (options.preserveExif && preset.format === 'jpeg' && source) {
+        try {
+          if (source instanceof File) {
+            bytes = await writeExifSource(source, bytes, fileName);
+          } else {
+            // 原图的 EXIF 段整段搬过来，但把宽高/朝向对齐到这张导出画面（缩略图链会被丢掉）
+            const exifSeg = await extractJpegExif(source);
+            const result = await insertJpegExif(Array.from(bytes), exifSeg, true);
+            bytes = new Uint8Array(result);
+          }
+        } catch (err) {
+          // 静默降级会让用户以为「携带原图 EXIF」生效了，实际导出的图什么都没有
+          console.warn('EXIF 保留失败:', err);
+          outcome.exifDropped += 1;
         }
-      } catch (err) {
-        console.warn('EXIF 保留失败:', err);
       }
-    }
 
-    await saveBytes(bytes, fileName, extensionOf(preset.format), context?.outputDir);
+      if (await saveBytes(bytes, fileName, extensionOf(preset.format), context?.outputDir)) {
+        outcome.written += 1;
+      } else {
+        outcome.skipped += 1;
+      }
+    } catch (err) {
+      // 一个档位失败不该吞掉其余档位，但必须让调用方知道发生了什么
+      console.error('导出一个档位失败:', err);
+      outcome.failed += 1;
+    }
   }
+
+  return outcome;
+}
+
+export interface ExportBatchFailure {
+  /** 第几张（从 0 开始，与传入的 elements 对齐） */
+  index: number;
+  error: unknown;
+}
+
+export interface ExportBatchOutcome {
+  /** 真正写完的张数 */
+  completed: number;
+  failures: ExportBatchFailure[];
+  cancelled: boolean;
 }
 
 export async function exportBatch(
@@ -438,33 +522,51 @@ export async function exportBatch(
   options: ExportOptions,
   onProgress?: (i: number, total: number) => void,
   context?: ExportRunContext,
-): Promise<void> {
+): Promise<ExportBatchOutcome> {
   const taskId = createExportTask(elements.length);
   const baseName = context?.baseName?.trim() || 'copicseal-export';
   const used = new Set<string>();
+  const failures: ExportBatchFailure[] = [];
+  let completed = 0;
+  let cancelled = false;
 
-  for (let i = 0; i < elements.length; i++) {
-    const state = getExportTaskState(taskId);
-    if (state?.cancelled) {
-      break;
-    }
-
-    try {
-      for (const preset of options.presets) {
-        const bytes = await captureElement(elements[i], preset, options, context);
-        const fileName = buildFileName(`${baseName}-${i + 1}`, preset, used);
-        await saveBytes(bytes, fileName, extensionOf(preset.format), context?.outputDir);
+  try {
+    for (let i = 0; i < elements.length; i++) {
+      if (getExportTaskState(taskId)?.cancelled) {
+        cancelled = true;
+        break;
       }
 
+      try {
+        for (const preset of options.presets) {
+          const bytes = await captureElement(elements[i], preset, options, context);
+          const fileName = buildFileName(`${baseName}-${i + 1}`, preset, used);
+          await saveBytes(bytes, fileName, extensionOf(preset.format), context?.outputDir);
+        }
+
+        completed += 1;
+      } catch (err) {
+        // 单张失败不影响后面的图，但必须回传：原来只打一行 console.error，
+        // 调用方照样把它算成「已导出」并弹出成功提示。
+        console.error(`export ${i + 1} failed:`, err);
+        failures.push({ index: i, error: err });
+      }
+
+      // 只更新进度，不要重写 cancelled：每张图结束时把 cancelled 写回 false，
+      // 会让用户在抓图过程中点的取消在下一轮被自己抹掉（长批次里几乎等于取消失效）。
+      const current = getExportTaskState(taskId);
       exportTasks.set(taskId, {
         total: elements.length,
-        completed: i + 1,
-        cancelled: false,
+        completed,
+        cancelled: current?.cancelled ?? cancelled,
       });
       onProgress?.(i + 1, elements.length);
-    } catch (err) {
-      console.error(`export ${i + 1} failed:`, err);
     }
+
+    return { completed, failures, cancelled };
+  } finally {
+    // 任务表原来只增不减，一次会话里导几十批就一直留着
+    exportTasks.delete(taskId);
   }
 }
 

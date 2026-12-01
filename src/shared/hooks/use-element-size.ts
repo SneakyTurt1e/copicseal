@@ -24,7 +24,15 @@ export function useElementSize<T extends HTMLElement>(ref: RefObject<T | null>):
   // 故意不写依赖数组：ref 的变化不会触发渲染，只能在每次渲染后自行核对
   useLayoutEffect(() => {
     const element = ref.current;
-    if (!element || observedRef.current === element) {
+    if (!element) {
+      // 元素被条件渲染移除了：这里不主动断开的话，ResizeObserver 会一直持有
+      // 已脱离文档的节点（并额外回调一次 contentRect=0），直到整个组件卸载。
+      observerRef.current?.disconnect();
+      observerRef.current = null;
+      observedRef.current = null;
+      return;
+    }
+    if (observedRef.current === element) {
       return;
     }
 
