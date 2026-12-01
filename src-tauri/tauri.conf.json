@@ -68,7 +68,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBN0JGMTU3RENGMEY1OUMKUldTYzlmRGNWL0Y3MmhENngzeXZ4SWNtbG05d01ZVEhZTWMvM0pXRTg4N3VZVEhiQkJiMDFmRzgK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFDOEQ1RUM4RkEwRDlDRTIKUldUaW5BMzZ5RjZOSE5wQXdMV1FvWHA4YTM4M2t5bTFzTTBFcEQzV3l2aVVMODRGNGExemcxYlcK",
       "endpoints": [
         "https://github.com/SneakyTurt1e/copicseal/releases/latest/download/latest.json"
       ],
