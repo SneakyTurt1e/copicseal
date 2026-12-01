@@ -517,11 +517,6 @@ fn write_software_tag(segment: &mut Vec<u8>, software: &str) -> bool {
         return false;
     }
 
-    // 追加位置按字对齐：TIFF 的值要求偶数偏移
-    if !(segment.len() - tiff).is_multiple_of(2) {
-        segment.push(0);
-    }
-
     // 老条目里丢掉旧的 Software，下面统一补一条新的
     let mut entries: Vec<u8> = Vec::with_capacity(count * 12);
     for index in 0..count {
@@ -533,10 +528,28 @@ fn write_software_tag(segment: &mut Vec<u8>, software: &str) -> bool {
         }
     }
 
-    let next_ifd = segment[next_ifd_at..next_ifd_at + 4].to_vec();
     let entry_count = entries.len() / 12 + 1;
+
+    // 先把追加后的总长算出来，确认还在 APP1 的 u16 段长里，再动这段字节。
+    // 反过来做（先 push 再判断）会在超限时留下「段长字段是旧值、内容已经变长」的坏段：
+    // 调用方拿到 false 仍会按原样注入，随后的字节会被解析器当成新段，整张图的 EXIF 报废。
+    let aligned_len = segment.len() + usize::from(!(segment.len() - tiff).is_multiple_of(2));
+    let string_at = aligned_len + 2 + entry_count * 12 + 4;
+    let mut final_len = string_at + software.len() + 1;
+    if !(final_len - tiff).is_multiple_of(2) {
+        final_len += 1;
+    }
+    if final_len.saturating_sub(2) > u16::MAX as usize {
+        return false;
+    }
+
+    // 追加位置按字对齐：TIFF 的值要求偶数偏移
+    if aligned_len != segment.len() {
+        segment.push(0);
+    }
+
+    let next_ifd = segment[next_ifd_at..next_ifd_at + 4].to_vec();
     let new_ifd0 = segment.len();
-    let string_at = new_ifd0 + 2 + entry_count * 12 + 4;
 
     push_u16(segment, entry_count as u16, big_endian);
     segment.extend_from_slice(&entries);
@@ -692,6 +705,13 @@ pub(crate) fn jpeg_frame_size(data: &[u8]) -> Option<(u32, u32)> {
         let is_frame_header =
             (0xC0..=0xCF).contains(&marker) && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
         if is_frame_header {
+            // SOF 段长字段本身可能是坏的：段长 2 只说明「恰好能读出段长」，随后直接读
+            // pos+5..pos+8 会越界 panic。SOF 的载荷至少 6 字节（精度 1 + 高 2 + 宽 2 +
+            // 分量数 1），所以先按 SOF 自己需要的长度校验再取值。
+            if length < 8 || pos + 9 > data.len() {
+                return None;
+            }
+
             let height = ((data[pos + 5] as u32) << 8) | data[pos + 6] as u32;
             let width = ((data[pos + 7] as u32) << 8) | data[pos + 8] as u32;
             return Some((width, height));

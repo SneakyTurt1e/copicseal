@@ -280,7 +280,13 @@ fn plugin_dir(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
 
 /// 只允许字母数字与 `-_`：id 与版本号都会拼进路径，直接挡住路径穿越。
 fn safe_segment(value: &str, label: &str) -> Result<String, String> {
+    // 只允许字母数字和 `-` `_` `.` 是不够的：`.` 与 `..` 本身也满足字符集，
+    // 而它们的语义是「本目录 / 上级目录」。远端 manifest 的 version 直接参与
+    // `plugins_root.join(version)`，用 ".." 就能把安装目标抬到插件根目录本身，
+    // 紧接着的 `remove_dir_all(target)` 会清空全部已安装插件。
     let ok = !value.is_empty()
+        && value != "."
+        && value != ".."
         && value
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.');
@@ -1123,6 +1129,8 @@ mod tests {
         assert!(safe_segment("../evil", "id").is_err());
         assert!(safe_segment("a/b", "id").is_err());
         assert!(safe_segment("", "id").is_err());
+        assert!(safe_segment(".", "id").is_err());
+        assert!(safe_segment("..", "id").is_err());
         assert_eq!(safe_segment("libheif", "id").unwrap(), "libheif");
         assert_eq!(safe_segment("1.23.1", "版本").unwrap(), "1.23.1");
     }

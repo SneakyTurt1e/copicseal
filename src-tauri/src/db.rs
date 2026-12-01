@@ -86,6 +86,16 @@ pub fn migrations() -> Vec<Migration> {
 pub fn open_database(app: &tauri::AppHandle) -> Result<Connection, String> {
     let path = database_path(app)?;
     let conn = Connection::open(path).map_err(|e| format!("打开数据库失败: {e}"))?;
+
+    // 每个命令都会新开一条连接，而写事务并不少（配置整表写回、模板增删）。
+    // 默认 0 的事件级 busy 超时会让并发写直接以 "database is locked" 失败，
+    // WAL + 5s 超时把这类瞬时冲突交给 SQLite 自己重试。
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(|e| format!("设置数据库超时失败: {e}"))?;
+    // WAL 是持久属性，失败（例如只读介质）不该拦住启动，忽略返回值即可。
+    let _ = conn.pragma_update(None, "journal_mode", "WAL");
+    let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+
     ensure_schema(&conn)?;
     Ok(conn)
 }

@@ -29,6 +29,8 @@ pub async fn read_exiftool_metadata(
             )
         })?;
 
+    validate_args(&args)?;
+
     tauri::async_runtime::spawn_blocking(move || {
         let mut command = std::process::Command::new(&program);
         command.args(&prefix).args(&args).arg(&path);
@@ -54,4 +56,75 @@ pub async fn read_exiftool_metadata(
     })
     .await
     .map_err(|e| format!("ExifTool 任务失败: {e}"))?
+}
+
+/// `args` 是前端传进来的自由字符串，而 ExifTool 的参数空间足够**改文件**、**执行代码**：
+/// `-config <任意 .config>` 会 Perl `require` 那个文件，`-o <路径>` 会把结果写到别处，
+/// `-overwrite_original` 会就地重写原图，`-@` 则是把参数交给外部参数文件。
+/// 这个命令的语义是「只读元数据」，所以直接按白名单拦掉这些开关，
+/// 并且要求每一个参数都以 `-` 开头（否则会被当成输入文件路径）。
+fn validate_args(args: &[String]) -> Result<(), String> {
+    const MAX_ARGS: usize = 64;
+    const MAX_ARG_LEN: usize = 512;
+    const BLOCKED: &[&str] = &[
+        "-config",
+        "-@",
+        "-execute",
+        "-common_args",
+        "-overwrite_original",
+        "-overwrite_original_in_place",
+        "-o",
+        "-out",
+        "-w",
+        "-srcfile",
+        "-tagsfromfile",
+        "-p",
+    ];
+
+    if args.len() > MAX_ARGS {
+        return Err(format!("ExifTool 参数过多：{} 个", args.len()));
+    }
+
+    for arg in args {
+        if arg.len() > MAX_ARG_LEN {
+            return Err("ExifTool 参数过长".to_string());
+        }
+        if !arg.starts_with('-') {
+            return Err(format!("ExifTool 参数必须以 - 开头: {arg}"));
+        }
+        let head = arg.split('=').next().unwrap_or(arg).to_ascii_lowercase();
+        if BLOCKED.iter().any(|item| head == *item) {
+            return Err(format!("该 ExifTool 参数不允许用于只读读取: {arg}"));
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_args;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    #[test]
+    fn allows_read_only_flags() {
+        assert!(validate_args(&args(&["-json", "-n", "-ShutterCount"])).is_ok());
+        assert!(validate_args(&args(&["-json", "-n=-1", "-XMP:All"])).is_ok());
+        assert!(validate_args(&args(&[])).is_ok());
+    }
+
+    #[test]
+    fn rejects_read_or_write_escapes() {
+        assert!(validate_args(&args(&["-config", "/tmp/evil.config"])).is_err());
+        assert!(validate_args(&args(&["-config=/tmp/evil.config"])).is_err());
+        assert!(validate_args(&args(&["-overwrite_original"])).is_err());
+        assert!(validate_args(&args(&["-o", "/tmp/out.jpg"])).is_err());
+        assert!(validate_args(&args(&["-@", "/tmp/args.txt"])).is_err());
+        assert!(validate_args(&args(&["-execute"])).is_err());
+        // 不以 - 开头的参数会被 ExifTool 当作输入路径
+        assert!(validate_args(&args(&["/etc/passwd"])).is_err());
+    }
 }

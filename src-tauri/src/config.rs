@@ -434,7 +434,12 @@ pub struct RenameConfig {
 }
 
 /// 一条用户保存的命名规则。
-#[derive(Debug, Serialize, Deserialize, Clone)]
+///
+/// `serde(default)` 必须有：老版本写下的预设可能缺 `start` / `padding` 之类的新字段，
+/// 没有它整条 `Vec<RenamePreset>` 会反序列化失败，进而让 `load_from_db` 整体报错，
+/// 启动时回落到默认配置并把默认值覆盖写回库——用户的规则就此消失。
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
 pub struct RenamePreset {
     pub id: String,
     /// 规则名称（用户自己起）

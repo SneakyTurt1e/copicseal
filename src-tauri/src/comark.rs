@@ -147,21 +147,45 @@ pub fn remove_comark_template(app: tauri::AppHandle, id: String) -> Result<(), S
         return Err("内置模板不支持删除".to_string());
     }
 
+    // 先校验再删。原来的顺序是「DELETE 成功后再检查是否只剩零个启用」，
+    // 那时记录已经没了，函数返回 Err 却留下了「一个都没启用」的库，
+    // 前端看到的报错和实际状态对不上。
+    if record.enabled && enabled_template_count(&conn)? <= 1 {
+        return Err("至少保留一个启用模板".to_string());
+    }
+
     conn.execute("DELETE FROM comark_templates WHERE id = ?1", params![id])
         .map_err(|e| format!("删除模板记录失败: {e}"))?;
 
-    if record.enabled {
-        ensure_at_least_one_enabled(&conn)?;
-    }
-
+    // `local_path` 是前端写进来的自由字符串，曾经直接 `remove_file`——
+    // 也就是说一次伪造的模板记录能让应用删掉用户任意一个文件。
+    // 现在只回收确实位于应用配置目录内的模板文件，其余情况仅删记录。
     if let Some(local_path) = record.local_path {
         let path = std::path::PathBuf::from(&local_path);
-        if path.exists() {
-            std::fs::remove_file(&path).map_err(|e| format!("删除模板文件失败: {e}"))?;
+        if is_managed_template_path(&app, &path) && path.is_file() {
+            let _ = std::fs::remove_file(&path);
         }
     }
 
     Ok(())
+}
+
+/// 判断模板文件是否落在应用自己管理的目录里（配置目录下的 Comark/ 子树）。
+///
+/// 两侧都做 canonicalize：符号链接与 `..` 都不能绕过这条边界。
+fn is_managed_template_path(app: &tauri::AppHandle, path: &std::path::Path) -> bool {
+    use tauri::Manager;
+
+    let Ok(config_dir) = app.path().app_config_dir() else {
+        return false;
+    };
+    let Ok(root) = std::fs::canonicalize(config_dir.join("Comark")) else {
+        return false;
+    };
+    let Ok(target) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    target.starts_with(&root)
 }
 
 #[tauri::command]
@@ -177,17 +201,8 @@ pub fn set_comark_template_enabled(
         return Ok(());
     }
 
-    if !enabled {
-        let enabled_count: i64 = conn
-            .query_row(
-                "SELECT COUNT(1) FROM comark_templates WHERE enabled = 1",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|e| format!("统计启用模板数量失败: {e}"))?;
-        if enabled_count <= 1 {
-            return Err("至少保留一个启用模板".to_string());
-        }
+    if !enabled && enabled_template_count(&conn)? <= 1 {
+        return Err("至少保留一个启用模板".to_string());
     }
 
     conn.execute(
@@ -206,20 +221,13 @@ fn validate_source_type(source_type: &str) -> Result<(), String> {
     }
 }
 
-fn ensure_at_least_one_enabled(conn: &rusqlite::Connection) -> Result<(), String> {
-    let enabled_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(1) FROM comark_templates WHERE enabled = 1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|e| format!("统计启用模板数量失败: {e}"))?;
-
-    if enabled_count == 0 {
-        return Err("至少保留一个启用模板".to_string());
-    }
-
-    Ok(())
+fn enabled_template_count(conn: &rusqlite::Connection) -> Result<i64, String> {
+    conn.query_row(
+        "SELECT COUNT(1) FROM comark_templates WHERE enabled = 1",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(|e| format!("统计启用模板数量失败: {e}"))
 }
 
 fn get_template_by_id(

@@ -117,7 +117,15 @@ pub fn import_logo_file(workspace: String, source_path: String) -> Result<Import
             .file_stem()
             .and_then(|value| value.to_str())
             .unwrap_or("logo");
-        target = dir.join(format!("{stem}-{}.{ext}", now_seconds()));
+        // 秒级时间戳撞车在批量导入时很常见（同一批图在同一秒内逐张导入），
+        // 只补一次后缀会直接覆盖上一张 Logo；这里一直加到名字空闲为止。
+        let stamp = now_seconds();
+        let mut counter = 0_u32;
+        target = dir.join(format!("{stem}-{stamp}.{ext}"));
+        while target.exists() {
+            counter += 1;
+            target = dir.join(format!("{stem}-{stamp}-{counter}.{ext}"));
+        }
     }
 
     fs::copy(&source, &target).map_err(|e| format!("复制 Logo 文件失败: {e}"))?;

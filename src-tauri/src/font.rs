@@ -15,6 +15,10 @@ use serde::Serialize;
 
 use crate::config::ImportedFont;
 
+/// 单个字体文件上限。系统字体一般 1–30 MB，64 MB 足够覆盖 CJK 全集，
+/// 同时挡住「拖进来一个几 GB 的文件把内存吃穿」这条路径。
+const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
+
 #[derive(Debug, Serialize, Clone)]
 pub struct FontInfo {
     pub family: String,
@@ -265,12 +269,19 @@ fn store_font_file(
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or("ttf");
-        target = dir.join(format!("{stem}-{}.{ext}", now_seconds()));
+        let stamp = now_seconds();
+        let mut counter = 0_u32;
+        target = dir.join(format!("{stem}-{stamp}.{ext}"));
+        while target.exists() {
+            counter += 1;
+            target = dir.join(format!("{stem}-{stamp}-{counter}.{ext}"));
+        }
     }
 
-    if Path::new(source_path) != target {
-        std::fs::copy(source_path, &target).map_err(|e| format!("复制字体失败: {e}"))?;
-    }
+    // 直接落内存里已经读到的字节，不再 `fs::copy`：
+    // 用户可以把字体目录里的文件再导入一次，路径字符串不同但指向同一个 inode，
+    // `fs::copy` 会先把目标截断成 0 字节再读源，等于把字体原地清空。
+    std::fs::write(&target, &data).map_err(|e| format!("写入字体失败: {e}"))?;
 
     let size = std::fs::metadata(&target)
         .map(|m| m.len())
@@ -313,6 +324,13 @@ pub fn import_font_bytes(
 ) -> Result<ImportedFont, String> {
     if contents.is_empty() {
         return Err("字体内容为空".to_string());
+    }
+    if contents.len() > MAX_FONT_BYTES {
+        return Err(format!(
+            "字体文件过大：{} MB，上限 {} MB",
+            contents.len() / (1024 * 1024),
+            MAX_FONT_BYTES / (1024 * 1024)
+        ));
     }
 
     let dir = fonts_dir(&workspace);

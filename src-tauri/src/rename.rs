@@ -140,11 +140,28 @@ fn sort_entries(entries: &mut [DirectoryEntry], sort_by: RenameSortBy, descendin
 
 /// 目标名是否可用：不能为空、不能带路径分隔符、不能是 `.` / `..`。
 fn valid_target(name: &str) -> bool {
-    !name.is_empty()
-        && !name.contains(['/', '\\'])
-        && name != "."
-        && name != ".."
-        && !name.chars().any(|c| c == '\0')
+    if name.is_empty()
+        || name.contains(['/', '\\'])
+        || name == "."
+        || name == ".."
+        || name.chars().any(|c| c == '\0')
+    {
+        return false;
+    }
+
+    // Windows 上这些名字不是「文件名」而是设备，`fs::rename` 到它们会以
+    // ERROR_INVALID_NAME 失败；尾部的点和空格同样会被系统静默裁掉，
+    // 于是「改成功了」但文件名和用户输入的不一样。两条都提前拒掉。
+    let stem = name.split('.').next().unwrap_or(name);
+    let reserved = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    if reserved.iter().any(|item| stem.eq_ignore_ascii_case(item)) {
+        return false;
+    }
+
+    !name.ends_with(['.', ' '])
 }
 
 /// 找出不允许执行的冲突：目标重复、目标被「集合外」的文件占用（大小写不敏感）。
@@ -288,10 +305,31 @@ fn run_renames(dir: &Path, pairs: &[RenamePair]) -> Result<RenameOutcome, String
     for (pair, temp) in staged {
         match fs::rename(&temp, dir.join(&pair.to)) {
             Ok(()) => renamed.push(pair),
-            Err(error) => failed.push(RenameIssue {
-                name: pair.from.clone(),
-                reason: format!("写入新名字失败: {error}"),
-            }),
+            Err(error) => {
+                // 第二阶段失败时文件还在临时名下。原来只记一条 issue 就走人，
+                // 用户看到的是「原文件不见了」——它其实躺在一个隐藏的 .co-rename-*.tmp 里。
+                // 先尽量改回原名；原名若已被别人的目标占用，就落在同目录下一个可见的
+                // `<原名>.restored-<stamp>`，保证任何时候都不丢文件。
+                let restored_to = fs::rename(&temp, dir.join(&pair.from))
+                    .map(|()| pair.from.clone())
+                    .or_else(|_| {
+                        let fallback = format!("{}.restored-{stamp}", pair.from);
+                        fs::rename(&temp, dir.join(&fallback)).map(|()| fallback)
+                    });
+
+                let reason = match restored_to {
+                    Ok(name) => format!("写入新名字失败: {error}（已恢复为 {name}）"),
+                    Err(restore_error) => format!(
+                        "写入新名字失败: {error}；恢复原名也失败: {restore_error}（文件仍在 {}）",
+                        temp.display()
+                    ),
+                };
+
+                failed.push(RenameIssue {
+                    name: pair.from.clone(),
+                    reason,
+                });
+            }
         }
     }
 
@@ -723,6 +761,14 @@ mod tests {
         assert!(!valid_target(""));
         assert!(!valid_target("a/b.jpg"));
         assert!(!valid_target(".."));
+        // Windows 设备名与尾点/尾空格：前者 rename 会失败，后者会被系统静默裁掉
+        assert!(!valid_target("CON"));
+        assert!(!valid_target("con.jpg"));
+        assert!(!valid_target("LPT1.txt"));
+        assert!(!valid_target("照片."));
+        assert!(!valid_target("照片 "));
+        assert!(valid_target("CONSOLE.jpg"));
+        assert!(valid_target("Photo.2024.jpg"));
     }
 
     #[test]

@@ -201,9 +201,24 @@ pub struct CompressProgress {
 }
 
 /// 批量压缩的取消开关。
+///
+/// `cancel` 包在 `Mutex<Arc<..>>` 里而不是裸 `Arc<AtomicBool>`：每批压缩都要换一个
+/// **全新**的开关。原来的实现只有一个共享的 AtomicBool——上一批留下的 `true` 会让
+/// 下一批一开始就走「已完成」分支，而用户在第二批点取消也可能落到已经结束的那批上。
 #[derive(Default)]
 pub struct CompressState {
-    pub cancel: Arc<AtomicBool>,
+    pub cancel: std::sync::Mutex<Arc<AtomicBool>>,
+    /// 是否有批次正在跑：两批并发时各自的重复文件登记表互不可见，
+    /// 一批清理「自己写出的重复文件」会删掉另一批刚写好的输出。
+    pub busy: AtomicBool,
+}
+
+struct BusyGuard<'a>(&'a AtomicBool);
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2142,7 +2157,11 @@ pub async fn create_image_preview(
 /// 请求取消当前批次：正在处理的文件会做完（不留半成品），排队中的直接标记为取消。
 #[tauri::command]
 pub fn cancel_compress(state: tauri::State<'_, CompressState>) {
-    state.cancel.store(true, Ordering::SeqCst);
+    match state.cancel.lock() {
+        Ok(token) => token.store(true, Ordering::SeqCst),
+        // 锁中毒不该让「取消」这个动作失效
+        Err(poisoned) => poisoned.into_inner().store(true, Ordering::SeqCst),
+    }
 }
 
 /// 批量压缩。返回逐张结果与整批统计；取消时 `cancelled = true`。
@@ -2174,9 +2193,18 @@ pub async fn compress_images(
         None
     };
 
-    // State 不能跨 await：先把取消开关克隆出来
-    state.cancel.store(false, Ordering::SeqCst);
-    let cancel = Arc::clone(&state.cancel);
+    if state.busy.swap(true, Ordering::SeqCst) {
+        return Err("已有压缩任务在进行中，请等它结束或先取消".to_string());
+    }
+    // 批次结束（含 panic / Err）时自动放开互斥
+    let _busy_guard = BusyGuard(&state.busy);
+
+    // State 不能跨 await：先把这一批自己的取消开关取出来
+    let cancel = Arc::new(AtomicBool::new(false));
+    match state.cancel.lock() {
+        Ok(mut slot) => *slot = Arc::clone(&cancel),
+        Err(poisoned) => *poisoned.into_inner() = Arc::clone(&cancel),
+    }
     let emit_app = app.clone();
 
     tauri::async_runtime::spawn_blocking(move || {

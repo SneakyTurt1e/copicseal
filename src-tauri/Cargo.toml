@@ -1,8 +1,10 @@
 [package]
 name = "Copicseal"
 version = "0.4.3"
-description = "A Tauri App"
-authors = ["you"]
+description = "照片水印与 EXIF 参数卡片工具（Tauri + React 桌面端）"
+authors = ["Copicseal contributors"]
+repository = "https://github.com/SneakyTurt1e/copicseal"
+readme = "../README.md"
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

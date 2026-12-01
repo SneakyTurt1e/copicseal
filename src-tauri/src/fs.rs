@@ -37,6 +37,8 @@ const SUPPORTED_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "heic", "heif", "h
 const IMAGE_DIR_NAME: &str = "images";
 const PREVIEW_DIR_NAME: &str = "previews";
 const THUMBNAIL_DIR_NAME: &str = "thumbnails";
+/// HTML5 拖放落地的临时文件目录：`stage_dropped_file` 写、清理时一并回收。
+const DROPPED_DIR_NAME: &str = "Dropped";
 const THUMBNAIL_SIZE: u32 = 320;
 const THUMBNAIL_JPEG_QUALITY: u8 = 82;
 // 仅在 Windows 的 WIC 转码路径使用；限定 cfg 以免其它平台判为死代码
@@ -174,7 +176,7 @@ pub fn stage_dropped_file(
         return Err("拖入的文件是空的".to_string());
     }
 
-    let dir = Path::new(&cache_dir).join("Dropped");
+    let dir = Path::new(&cache_dir).join(DROPPED_DIR_NAME);
     fs::create_dir_all(&dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
 
     let ext = Path::new(&file_name)
@@ -485,6 +487,8 @@ fn get_cache_overview_impl(cache_dir: &str) -> Result<CacheOverview, String> {
     let (image_count, image_bytes) = collect_dir_stats(&root.join(IMAGE_DIR_NAME))?;
     let (preview_count, preview_bytes) = collect_dir_stats(&root.join(PREVIEW_DIR_NAME))?;
     let (thumbnail_count, thumbnail_bytes) = collect_dir_stats(&root.join(THUMBNAIL_DIR_NAME))?;
+    // 拖放入口落下的临时文件也算缓存占用，否则「清理后空间没变」会一直复现
+    let (_, dropped_bytes) = collect_dir_stats(&root.join(DROPPED_DIR_NAME))?;
 
     Ok(CacheOverview {
         directory: root.to_string_lossy().to_string(),
@@ -494,7 +498,7 @@ fn get_cache_overview_impl(cache_dir: &str) -> Result<CacheOverview, String> {
         image_bytes,
         preview_bytes,
         thumbnail_bytes,
-        total_bytes: image_bytes + preview_bytes + thumbnail_bytes,
+        total_bytes: image_bytes + preview_bytes + thumbnail_bytes + dropped_bytes,
     })
 }
 
@@ -564,7 +568,8 @@ fn clear_cache_impl(
         "all" => {
             reset_dir_keeping(&root.join(IMAGE_DIR_NAME), &keep_stems)?;
             reset_dir_keeping(&root.join(PREVIEW_DIR_NAME), &keep_stems)?;
-            reset_dir_keeping(&root.join(THUMBNAIL_DIR_NAME), &keep_stems)
+            reset_dir_keeping(&root.join(THUMBNAIL_DIR_NAME), &keep_stems)?;
+            reset_dir_keeping(&root.join(DROPPED_DIR_NAME), &keep_stems)
         }
         value => Err(format!("不支持的缓存清理范围: {value}")),
     }
@@ -589,7 +594,12 @@ fn cleanup_cache_impl(
     let mut removed_files = 0;
     let mut removed_bytes = 0;
 
-    for dir_name in [IMAGE_DIR_NAME, PREVIEW_DIR_NAME, THUMBNAIL_DIR_NAME] {
+    for dir_name in [
+        IMAGE_DIR_NAME,
+        PREVIEW_DIR_NAME,
+        THUMBNAIL_DIR_NAME,
+        DROPPED_DIR_NAME,
+    ] {
         let dir_path = root.join(dir_name);
         for entry in fs::read_dir(&dir_path).map_err(|e| format!("读取缓存目录失败: {e}"))?
         {
@@ -635,10 +645,10 @@ fn cleanup_cache_impl(
 ///
 /// 错误串会带上这个标记：`[[co:heic-decoder-missing]] 文案`，前端剥掉标记后据它决定
 /// 要不要给「去安装插件」按钮（见 `src/platform/errors.ts`）。
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 const HEIC_DECODER_MISSING_CODE: &str = "heic-decoder-missing";
 /// 装了插件但转码失败：不再引导用户去安装
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 const HEIC_PLUGIN_FAILED_CODE: &str = "heic-plugin-failed";
 
 /// 给错误串加机器可读标记，前端按码决定交互，不靠匹配文案。
@@ -923,8 +933,19 @@ fn convert_heic_to_jpeg_path(input_path: &Path, output_path: &Path) -> Result<()
         return Err(format!("文件不存在: {}", input_path.display()));
     }
 
+    // 上一次 sips/WIC 中途失败会留下半截 jpg；直接认「文件存在」会把破图当预览返回，
+    // 而且之后永远不会重转（同一个 <uuid>-<stem> 主干）。只有像样的 JPEG 才复用。
     if output_path.exists() {
-        return Ok(());
+        let reusable = fs::metadata(output_path)
+            .map(|meta| meta.len() > 1024)
+            .unwrap_or(false)
+            && fs::read(output_path)
+                .map(|bytes| bytes.starts_with(&[0xFF, 0xD8]))
+                .unwrap_or(false);
+        if reusable {
+            return Ok(());
+        }
+        let _ = fs::remove_file(output_path);
     }
 
     #[cfg(target_os = "macos")]
@@ -992,6 +1013,8 @@ fn ensure_cache_layout(root: &Path) -> Result<(), String> {
         .map_err(|e| format!("创建预览缓存目录失败: {e}"))?;
     fs::create_dir_all(root.join(THUMBNAIL_DIR_NAME))
         .map_err(|e| format!("创建缩略图缓存目录失败: {e}"))?;
+    fs::create_dir_all(root.join(DROPPED_DIR_NAME))
+        .map_err(|e| format!("创建临时文件缓存目录失败: {e}"))?;
     Ok(())
 }
 
