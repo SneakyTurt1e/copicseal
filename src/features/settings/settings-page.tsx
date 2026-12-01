@@ -1991,7 +1991,7 @@ function AboutTab() {
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => openLink('https://github.com/copicseal/copicseal')}
+              onClick={() => openLink('https://github.com/SneakyTurt1e/copicseal')}
             >
               <Code2 data-icon="inline-start" />
               {t('settings.about.community.repository')}
@@ -2000,7 +2000,7 @@ function AboutTab() {
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => openLink('https://github.com/copicseal/copicseal/issues')}
+              onClick={() => openLink('https://github.com/SneakyTurt1e/copicseal/issues')}
             >
               <MessageSquare data-icon="inline-start" />
               {t('settings.about.community.feedback')}

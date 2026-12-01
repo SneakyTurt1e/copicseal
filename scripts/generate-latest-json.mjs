@@ -40,7 +40,7 @@ function resolvePlatformKey(fileName) {
 function parseArgs(argv) {
   const options = {
     dist: 'artifacts',
-    repo: 'copicseal/copicseal',
+    repo: 'SneakyTurt1e/copicseal',
     output: null,
     tag: null,
     version: null,

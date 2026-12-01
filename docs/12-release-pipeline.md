@@ -209,7 +209,7 @@ DMG 里 `.background/background.png` 照样存在，但没有任何记录引用�
 
 ```json
 "endpoints": [
-  "https://github.com/copicseal/copicseal/releases/latest/download/latest.json",
+  "https://github.com/SneakyTurt1e/copicseal/releases/latest/download/latest.json",
   "https://updates.copicseal.com/{{target}}/{{arch}}/{{current_version}}"
 ]
 ```

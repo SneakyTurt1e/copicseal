@@ -8,9 +8,9 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 use url::Url;
 
 /// GitHub 仓库。更新清单直接从 Release 资产里取，不再依赖自建更新域名。
-const GITHUB_REPO: &str = "copicseal/copicseal";
+const GITHUB_REPO: &str = "SneakyTurt1e/copicseal";
 /// Release 列表的 Atom 订阅源：走网页域名、不消耗 GitHub API 配额。
-const RELEASES_ATOM: &str = "https://github.com/copicseal/copicseal/releases.atom";
+const RELEASES_ATOM: &str = "https://github.com/SneakyTurt1e/copicseal/releases.atom";
 /// 更新清单文件名：发布流程（scripts/generate-latest-json.mjs）产出的固定名字。
 const MANIFEST_ASSET: &str = "latest.json";
 /// 最多向下找这么多个版本：够用，也不会因为历史版本没有清单而一直请求。
@@ -217,16 +217,16 @@ mod tests {
 <feed xmlns="http://www.w3.org/2005/Atom">
   <entry>
     <id>tag:github.com,2008:Repository/755438620/v0.4.1</id>
-    <link rel="alternate" type="text/html" href="https://github.com/copicseal/copicseal/releases/tag/v0.4.1"/>
+    <link rel="alternate" type="text/html" href="https://github.com/SneakyTurt1e/copicseal/releases/tag/v0.4.1"/>
     <title>v0.4.1</title>
   </entry>
   <entry>
     <id>tag:github.com,2008:Repository/755438620/v0.4.0</id>
-    <link rel="alternate" type="text/html" href="https://github.com/copicseal/copicseal/releases/tag/v0.4.0"/>
+    <link rel="alternate" type="text/html" href="https://github.com/SneakyTurt1e/copicseal/releases/tag/v0.4.0"/>
     <title>v0.4.0</title>
   </entry>
   <entry>
-    <link rel="alternate" type="text/html" href="https://github.com/copicseal/copicseal/releases/tag/v0.4.0"/>
+    <link rel="alternate" type="text/html" href="https://github.com/SneakyTurt1e/copicseal/releases/tag/v0.4.0"/>
     <title>v0.4.0</title>
   </entry>
 </feed>"#;
@@ -241,7 +241,7 @@ mod tests {
         let feed = (0..30)
             .map(|index| {
                 format!(
-                    r#"<a href="https://github.com/copicseal/copicseal/releases/tag/v0.1.{index}"/>"#
+                    r#"<a href="https://github.com/SneakyTurt1e/copicseal/releases/tag/v0.1.{index}"/>"#
                 )
             })
             .collect::<String>();
@@ -253,7 +253,7 @@ mod tests {
     fn builds_manifest_url_per_tag() {
         assert_eq!(
             manifest_url("v0.4.0"),
-            "https://github.com/copicseal/copicseal/releases/download/v0.4.0/latest.json"
+            "https://github.com/SneakyTurt1e/copicseal/releases/download/v0.4.0/latest.json"
         );
     }
 }
