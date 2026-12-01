@@ -1,6 +1,6 @@
 [package]
 name = "Copicseal"
-version = "0.4.3"
+version = "0.4.4"
 description = "照片水印与 EXIF 参数卡片工具（Tauri + React 桌面端）"
 authors = ["Copicseal contributors"]
 repository = "https://github.com/SneakyTurt1e/copicseal"
