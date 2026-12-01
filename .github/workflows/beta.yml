@@ -3,7 +3,10 @@ name: Beta CI
 # 内测打包：只上传 Actions artifact，不创建 Release。
 on:
   push:
+    # 仓库当前的开发分支叫 next；dev 是文档里约定的名字，两个都收，
+    # 免得默认分支改名之后这条触发器又变成死代码（原来只有 dev，从未命中过）。
     branches:
+      - next
       - dev
   workflow_dispatch:
 

@@ -14,7 +14,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # 五个平台/架构并行打包，具体步骤在 build.yml 中复用。
+  # 四个平台/架构并行打包，具体步骤在 build.yml 中复用。
+  # Linux 未纳入矩阵是刻意的（见 docs/12-release-pipeline.md 的已知缺口），不是漏写。
   build:
     name: 打包 ${{ matrix.label }}
     strategy:
@@ -67,7 +68,15 @@ jobs:
       - name: 查看文件结构
         run: ls -R artifacts
 
-      # 未配置签名密钥时没有 .sig，脚本会跳过并提示；配置后缺任一平台则直接失败。
+      # 用了 node 就必须自己把版本钉住：ubuntu-latest 自带哪个 node 是镜像决定的，
+      # 镜像一升级这里就可能按不同语义跑（脚本本身也依赖 ESM + node 20+）。
+      - name: 准备 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # 没有 .sig 时脚本会直接失败（除非显式 --allow-unsigned）：
+      # 宁可这次发布红掉，也不要发一个「安装包能下、自动更新永远收不到」的版本。
       - name: 生成更新清单 latest.json
         shell: bash
         run: |

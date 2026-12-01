@@ -44,6 +44,9 @@ function parseArgs(argv) {
     output: null,
     tag: null,
     version: null,
+    // 默认「必须有签名」：没有 .sig 时静默退出 0 会让整条发布链路绿着失败——
+    // Release 建出来了、latest.json 却没有，已安装用户永远收不到更新。
+    allowUnsigned: false,
   };
   const keys = new Map([
     ['--dist', 'dist'],
@@ -54,6 +57,11 @@ function parseArgs(argv) {
   ]);
 
   for (let index = 0; index < argv.length; index += 1) {
+    if (argv[index] === '--allow-unsigned') {
+      options.allowUnsigned = true;
+      continue;
+    }
+
     const key = keys.get(argv[index]);
     if (!key) throw new Error(`未知参数：${argv[index]}`);
     const value = argv[index + 1];
@@ -98,7 +106,13 @@ async function main() {
   const signatureFiles = files.filter((file) => file.endsWith('.sig'));
 
   if (signatureFiles.length === 0) {
-    console.log('::notice::未找到 .sig 签名文件，跳过 latest.json（未配置更新包签名密钥时会这样）');
+    if (!options.allowUnsigned) {
+      throw new Error(
+        '产物里没有任何 .sig 签名文件：说明本次构建没有注入 TAURI_SIGNING_PRIVATE_KEY，' +
+          '此时发出去的安装包无法自动更新。确实要发一个不带更新清单的版本，请显式加 --allow-unsigned。',
+      );
+    }
+    console.log('::warning::未找到 .sig 签名文件，按 --allow-unsigned 跳过 latest.json');
     return;
   }
 

@@ -25,6 +25,19 @@ on:
         required: false
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
         required: false
+      # 可选：macOS 签名/公证。全部留空时产物未签名（功能正常，首次打开需手动放行）。
+      APPLE_CERTIFICATE:
+        required: false
+      APPLE_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_SIGNING_IDENTITY:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_PASSWORD:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
 
 jobs:
   build:
@@ -95,10 +108,8 @@ jobs:
             echo "::notice::未配置 TAURI_SIGNING_PRIVATE_KEY，本次跳过签名更新包与 latest.json"
             exit 0
           fi
-          if grep -q 'PENDING_RELEASE_KEY' src-tauri/tauri.conf.json; then
-            echo "::error::已配置签名密钥，但 plugins.updater.pubkey 仍是占位符，请替换为 pnpm tauri signer generate 输出的公钥"
-            exit 1
-          fi
+          # 公钥/私钥不配对由 Tauri CLI 自己在打包时报错
+          # （"The updater secret key ... does not match the public key"），这里不再重复判断。
           echo "enabled=true" >> "${GITHUB_OUTPUT}"
 
       # 拆成两步而不是给同一步骤加条件 env：Tauri 以"环境变量是否存在"为判断依据，
@@ -109,6 +120,16 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # macOS 代码签名与公证：没配这些 secret 时 Tauri 会按「未签名」处理，
+          # 用户首次打开需要去「隐私与安全性 → 仍要打开」。要消掉这一步，成套配置
+          # APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD / APPLE_SIGNING_IDENTITY
+          # 以及公证三件套（APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID）。
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           # 私钥没有密码时 GitHub 会把未创建的 secret 展开成空串；Tauri 以"变量是否存在"
@@ -116,6 +137,14 @@ jobs:
           if [[ -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]]; then
             unset TAURI_SIGNING_PRIVATE_KEY_PASSWORD
           fi
+          # 未创建的 secret 会被展开成空串，而 Tauri 用「环境变量是否存在」判断是否签名/公证：
+          # 空串会走进签名分支然后失败，这里统一清掉。
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+            APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [[ -z "${!name:-}" ]]; then
+              unset "${name}"
+            fi
+          done
           pnpm tauri build --target ${{ inputs.target }} --bundles ${{ inputs.bundles }}
 
       - name: 打包安装包（跳过更新包签名）

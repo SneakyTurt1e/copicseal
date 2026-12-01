@@ -1,0 +1,75 @@
+name: CI
+
+# 与打包分开：打包只跑 biome，而 tsc / clippy / 单测从来没人替你跑过，
+# 类型错误和 lint 警告要等到真正出包（甚至用户装了才发现）才暴露。
+on:
+  push:
+    branches:
+      - next
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: 前端（tsc + biome）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 准备 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.18.3
+
+      - name: 准备 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      # `pnpm run ci` 里已经串了 `tsc --noEmit`，一条命令同时管类型与风格
+      - name: 类型 + 代码风格
+        run: pnpm run ci
+
+  rust:
+    name: 后端（fmt + clippy + test）
+    # macOS 运行器自带 Xcode 与 WebKit，Tauri 的系统依赖开箱可用；
+    # Ubuntu 上要额外装 libwebkit2gtk 等一整套 dev 包，容易与打包环境漂移。
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 准备 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 缓存 Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: 格式检查
+        run: cargo fmt --all --check
+        working-directory: src-tauri
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+        working-directory: src-tauri
+
+      - name: 单元测试
+        run: cargo test
+        working-directory: src-tauri
