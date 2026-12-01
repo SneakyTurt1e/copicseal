@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
-use tauri::State;
+use tauri::{Manager, State};
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
@@ -118,24 +118,158 @@ impl ThumbnailTaskScheduler {
     }
 }
 
+/// `write_file` 允许落盘的根目录：缓存、导出目录、保存目录与应用配置目录。
+///
+/// 这个命令原先对路径零校验、还会自动 `create_dir_all`：只要渲染进程被攻破（开发
+/// 工具在生产包里是开着的、模板 SVG 又有消毒缺口），它就是一个「任意路径写任意
+/// 字节」的原语，足以覆盖 `~/.zshrc` 或再写一个启动项。现在只允许落在这些受管
+/// 目录里——导出功能本来也只需要写这些地方。
+fn allowed_write_roots(app: &tauri::AppHandle) -> Vec<PathBuf> {
+    let config = crate::config::load_from_db(app).unwrap_or_default();
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for value in [
+        config.cache.directory,
+        config.output.default_path,
+        config.save_directory,
+    ] {
+        if !value.trim().is_empty() {
+            roots.push(PathBuf::from(value));
+        }
+    }
+    if let Ok(dir) = app.path().app_config_dir() {
+        roots.push(dir);
+    }
+
+    roots
+        .into_iter()
+        .filter_map(|root| root.canonicalize().ok())
+        .collect()
+}
+
+fn ensure_writable_location(app: &tauri::AppHandle, path: &Path) -> Result<(), String> {
+    // 父目录可能是新目录：先按「父目录能解析到哪个已存在祖先」来规范化，
+    // 否则第一次导出到新目录会因为 canonicalize 失败而被判越界。
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let probe = if parent.exists() {
+        parent.canonicalize()
+    } else {
+        let mut existing = parent.to_path_buf();
+        while !existing.exists() {
+            match existing.parent() {
+                Some(next) if !next.as_os_str().is_empty() => existing = next.to_path_buf(),
+                _ => break,
+            }
+        }
+        existing.canonicalize()
+    }
+    .map_err(|e| format!("无法解析目标目录 {}: {e}", parent.display()))?;
+
+    if allowed_write_roots(app)
+        .iter()
+        .any(|root| probe.starts_with(root))
+    {
+        return Ok(());
+    }
+
+    Err(format!(
+        "拒绝写入 {}：该位置不在允许范围（缓存目录 / 导出目录 / 保存目录）。请在「设置 → 导出」里确认目录。",
+        parent.display()
+    ))
+}
+
 #[tauri::command]
-pub async fn write_file(path: String, contents: Vec<u8>) -> Result<(), String> {
+pub async fn write_file(
+    app: tauri::AppHandle,
+    path: String,
+    contents: Vec<u8>,
+) -> Result<(), String> {
+    let target = Path::new(&path);
+    ensure_writable_location(&app, target)?;
+
     // 目标目录可能还不存在（用户刚改过导出目录，或首次导出到新目录），先补上；
     // 否则 fs::write 会直接报 "No such file or directory"
-    if let Some(parent) = Path::new(&path).parent() {
+    if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("创建目录 {} 失败: {e}", parent.display()))?;
         }
     }
 
-    fs::write(&path, contents).map_err(|e| format!("写入文件失败: {e}"))
+    // 先写临时文件再 rename：导出一张 30 MB 的图时被强杀，不会留下半张破图
+    let temp = target.with_extension("co-part");
+    fs::write(&temp, &contents).map_err(|e| format!("写入文件失败: {e}"))?;
+    fs::rename(&temp, target).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        format!("保存文件失败: {e}")
+    })
+}
+
+/// 弹系统保存对话框，把字节写进用户选中的位置。
+///
+/// 导出面板在「未指定输出目录」时走这里：对话框在 Rust 侧弹出，用户选哪儿就写哪儿，
+/// 于是 `write_file` 可以只认受管目录，不必为「用户手选路径」开一个任意写的口子。
+#[tauri::command]
+pub async fn save_export_file(
+    app: tauri::AppHandle,
+    contents: Vec<u8>,
+    file_name: String,
+    extension: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let picked = app
+        .dialog()
+        .file()
+        .set_file_name(&file_name)
+        .add_filter(extension.to_uppercase(), &[extension.as_str()])
+        .blocking_save_file();
+
+    let Some(path) = picked else {
+        // 用户在对话框里点了取消
+        return Ok(None);
+    };
+    let path = path
+        .into_path()
+        .map_err(|error| format!("保存路径无法解析: {error}"))?;
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    let temp = path.with_extension("co-part");
+    fs::write(&temp, &contents).map_err(|e| format!("写入文件失败: {e}"))?;
+    fs::rename(&temp, &path).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        format!("保存文件失败: {e}")
+    })?;
+
+    Ok(Some(path.to_string_lossy().to_string()))
 }
 
 #[tauri::command]
-pub async fn convert_heic_to_jpeg(app: tauri::AppHandle, input: String) -> Result<String, String> {
+pub async fn convert_heic_to_jpeg(
+    app: tauri::AppHandle,
+    input: String,
+    cache_dir: String,
+) -> Result<String, String> {
     let input_path = Path::new(&input);
-    let output_path = input_path.with_extension("jpg");
+    if !input_path.exists() {
+        return Err(format!("文件不存在: {}", input_path.display()));
+    }
+
+    // 预览产物一律落在缓存目录。早期版本直接 `with_extension("jpg")` 写在原图旁边：
+    // 用户目录里同名的 jpg 会被覆盖，转码失败回滚时还会被删掉——源头是别人电脑上
+    // 的照片，代价不可接受。
+    let preview_dir = Path::new(&cache_dir).join(PREVIEW_DIR_NAME);
+    fs::create_dir_all(&preview_dir).map_err(|e| format!("创建预览目录失败: {e}"))?;
+    let stem = input_path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("heic");
+    let stamp = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_millis())
+        .unwrap_or_default();
+    let output_path = preview_dir.join(format!("heic-{stamp}-{stem}.jpg"));
     let heif_dec =
         crate::plugin::component_file(&app, crate::plugin::HEIF_PLUGIN_ID, "heif-dec.exe");
 

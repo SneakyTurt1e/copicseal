@@ -162,6 +162,8 @@ const webRuntime = {
   closeWindow: async () => undefined,
   openDirectoryDialog: async () => null,
   saveImageDialog: async () => null,
+  // 网页端走浏览器下载，不需要原生保存对话框
+  saveExportedFile: async () => null,
   toNativeFileUrl: (path) => path,
   checkForUpdate: async () => null,
   installUpdate: async () => undefined,

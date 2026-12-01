@@ -491,41 +491,7 @@ fn looks_animated_webp(bytes: &[u8]) -> bool {
 
 /// JPEG SOF 段里的通道数（1 = 灰度，3 = RGB/YCbCr，4 = CMYK）。
 fn jpeg_component_count(bytes: &[u8]) -> Option<u8> {
-    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
-        return None;
-    }
-
-    let mut pos = 2;
-    while pos + 4 <= bytes.len() {
-        if bytes[pos] != 0xFF {
-            return None;
-        }
-
-        let marker = bytes[pos + 1];
-        // 无长度的独立标记
-        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 || marker == 0xFF {
-            pos += 2;
-            continue;
-        }
-        if marker == 0xDA || marker == 0xD9 {
-            return None;
-        }
-
-        let length = ((bytes[pos + 2] as usize) << 8) | bytes[pos + 3] as usize;
-        // SOF0..SOF3 / SOF5..SOF7 / SOF9..SOF11 / SOF13..SOF15
-        let is_sof = matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
-        if is_sof {
-            let components_at = pos + 2 + 7;
-            return bytes.get(components_at).copied();
-        }
-
-        if length < 2 {
-            return None;
-        }
-        pos += 2 + length;
-    }
-
-    None
+    crate::jpeg_segments::component_count(bytes)
 }
 
 fn list_images_recursive(
@@ -659,42 +625,15 @@ struct JpegSegments {
 fn collect_jpeg_segments(bytes: &[u8]) -> JpegSegments {
     let mut segments = JpegSegments::default();
 
-    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
-        return segments;
-    }
-
-    let mut pos = 2;
-    while pos + 4 <= bytes.len() {
-        if bytes[pos] != 0xFF {
-            break;
-        }
-
-        let marker = bytes[pos + 1];
-        if marker == 0xDA || marker == 0xD9 {
-            break;
-        }
-        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 || marker == 0xFF {
-            pos += 2;
-            continue;
-        }
-
-        let length = ((bytes[pos + 2] as usize) << 8) | bytes[pos + 3] as usize;
-        if length < 2 || pos + 2 + length > bytes.len() {
-            break;
-        }
-
-        let payload_start = pos + 4;
-        let payload = &bytes[payload_start..pos + 2 + length];
-
-        if marker == 0xE1 && payload.starts_with(b"Exif\0\0") {
+    for span in crate::jpeg_segments::walk(bytes) {
+        let body = crate::jpeg_segments::payload(bytes, &span);
+        if span.marker == 0xE1 && body.starts_with(b"Exif\0\0") {
             segments
                 .exif
-                .get_or_insert_with(|| bytes[pos..pos + 2 + length].to_vec());
-        } else if marker == 0xE2 && payload.starts_with(b"ICC_PROFILE\0") {
-            segments.icc.push(bytes[pos..pos + 2 + length].to_vec());
+                .get_or_insert_with(|| bytes[span.start..span.end].to_vec());
+        } else if span.marker == 0xE2 && body.starts_with(b"ICC_PROFILE\0") {
+            segments.icc.push(bytes[span.start..span.end].to_vec());
         }
-
-        pos += 2 + length;
     }
 
     segments
@@ -1594,7 +1533,11 @@ fn compress_one(
 
     if let Some(target) = options.target_bytes {
         let keep_format = options.output_format == "keep" && input_format != InputFormat::Webp;
-        if !needs_resize && keep_format && metadata.len() <= target {
+        // 这条捷径是把原字节整段搬过去，等于连源文件里的 EXIF/ICC 一起搬：
+        // 用户选了 essential / strip 时要清隐私信息（GPS、序列号），照搬就白清了。
+        // 所以只在 keep 时允许走捷径，其余策略老实解码重编码。
+        let metadata_verbatim = options.metadata == "keep";
+        if !needs_resize && keep_format && metadata_verbatim && metadata.len() <= target {
             on_stage("writing");
             let directory = match target_directory(source, options, default_output_dir) {
                 Ok(value) => value,
@@ -1781,22 +1724,30 @@ fn compress_one(
         }
 
         if !replaced {
-            match fs::read(source) {
-                Ok(original) => {
-                    bytes = original;
-                    final_quality = None;
-                    final_width = source_width;
-                    final_height = source_height;
-                    final_format = out_label(input_format).to_string();
-                    warnings.push("重新编码无法小于原图，已保留原文件".to_string());
-                }
-                Err(error) => {
-                    return failed_result(
-                        item,
-                        format!("读取原文件失败: {error}"),
-                        metadata.len(),
-                        warnings,
-                    );
+            if options.metadata != "keep" {
+                // 回退成原文件会把源 EXIF（含 GPS）原样带进产物，与「清除元数据」冲突：
+                // 宁可交付一张略大的干净图，也不交付一张带定位的「压缩成果」。
+                warnings.push(
+                    "为按元数据策略清除隐私信息，本次未保留原文件（体积可能略增）".to_string(),
+                );
+            } else {
+                match fs::read(source) {
+                    Ok(original) => {
+                        bytes = original;
+                        final_quality = None;
+                        final_width = source_width;
+                        final_height = source_height;
+                        final_format = out_label(input_format).to_string();
+                        warnings.push("重新编码无法小于原图，已保留原文件".to_string());
+                    }
+                    Err(error) => {
+                        return failed_result(
+                            item,
+                            format!("读取原文件失败: {error}"),
+                            metadata.len(),
+                            warnings,
+                        );
+                    }
                 }
             }
         }
@@ -2523,6 +2474,55 @@ mod tests {
         assert!(
             crate::exif::extract_jpeg_exif(result.output_path.unwrap()).is_err(),
             "移除策略下不应有 EXIF"
+        );
+    }
+
+    #[test]
+    fn strip_policy_is_not_bypassed_by_target_size_shortcut() {
+        // 回归：`target_bytes` 的「原图已经够小」捷径原先直接复制原字节，
+        // 把源图 EXIF（含 GPS）原样搬进产物——用户选的「移除元数据」等于没选。
+        let dir = probe_dir("metadata-strip-target");
+        let input = dir.join("photo.jpg");
+        write_with_exif(&input, &noisy_rgb(64, 48), 90, 1, Some("CopicsealTest"));
+
+        let output_dir = dir.join("out");
+        fs::create_dir_all(&output_dir).unwrap();
+
+        let original_len = fs::metadata(&input).unwrap().len();
+        let mut settings = options();
+        settings.metadata = "strip".to_string();
+        settings.target_bytes = Some(original_len * 4);
+        settings.resize_mode = "none".to_string();
+
+        let result = compress(&input, &settings, &output_dir);
+        assert_eq!(result.status, "ok");
+        assert!(
+            crate::exif::extract_jpeg_exif(result.output_path.unwrap()).is_err(),
+            "「原图已小于目标体积」的捷径不能绕过移除策略"
+        );
+    }
+
+    #[test]
+    fn strip_policy_is_not_bypassed_by_keep_original_fallback() {
+        // 回归：重编码比原图大时会回退成原文件，那一步同样把 EXIF 带了回来。
+        let dir = probe_dir("metadata-strip-fallback");
+        let input = dir.join("photo.jpg");
+        write_with_exif(&input, &noisy_rgb(64, 48), 90, 1, Some("CopicsealTest"));
+
+        let output_dir = dir.join("out");
+        fs::create_dir_all(&output_dir).unwrap();
+
+        let mut settings = options();
+        settings.metadata = "strip".to_string();
+        settings.quality = 100;
+        settings.resize_mode = "none".to_string();
+        settings.output_format = "keep".to_string();
+
+        let result = compress(&input, &settings, &output_dir);
+        assert_eq!(result.status, "ok");
+        assert!(
+            crate::exif::extract_jpeg_exif(result.output_path.unwrap()).is_err(),
+            "「重编码无法小于原图，保留原文件」的回退不能绕过移除策略"
         );
     }
 

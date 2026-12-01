@@ -332,26 +332,10 @@ pub fn extract_jpeg_exif(path: String) -> Result<Vec<u8>, String> {
         return Err("不是有效的 JPEG 文件".into());
     }
 
-    let mut pos = 2;
-    while pos + 3 < data.len() {
-        if data[pos] != 0xFF {
-            return Err("JPEG 格式错误".into());
-        }
-        let marker = data[pos + 1];
-        if marker == 0xE1 {
-            let len = ((data[pos + 2] as usize) << 8) | (data[pos + 3] as usize);
-            if pos + 2 + len <= data.len() {
-                return Ok(data[pos..pos + 2 + len].to_vec());
-            }
-        }
-        if marker == 0xDA || marker == 0xD9 {
-            break;
-        }
-        let seg_len = ((data[pos + 2] as usize) << 8) | (data[pos + 3] as usize);
-        pos += 2 + seg_len;
+    match crate::jpeg_segments::first_segment(&data, 0xE1) {
+        Some(segment) if segment.len() > 4 => Ok(segment.to_vec()),
+        _ => Err("未找到 EXIF 数据".into()),
     }
-
-    Err("未找到 EXIF 数据".into())
 }
 
 /// 把 EXIF 段插到 JPEG 的 SOI 之后。
@@ -383,6 +367,14 @@ pub fn insert_jpeg_exif(
             println!("EXIF 段里写不进 Software 标签，按原样注入");
         }
     }
+
+    // 导出画面里若已经带了 APP1（例如源图就是一张带 EXIF 的 JPEG），先清一遍：
+    // 直接插会留下两个 EXIF 段，读图软件取第一个，尺寸与朝向就对不上了。
+    let jpeg_data = if align_dimensions {
+        crate::jpeg_segments::strip_metadata(&jpeg_data)
+    } else {
+        jpeg_data
+    };
 
     let mut result = Vec::with_capacity(jpeg_data.len() + segment.len());
     result.extend_from_slice(&jpeg_data[..2]);
@@ -672,55 +664,7 @@ fn clear_next_ifd(segment: &mut [u8], tiff: usize, ifd: usize, big_endian: bool)
 ///
 /// 用它而不是让前端传参：导出倍率、尺寸适配器怎么算都不会错。
 pub(crate) fn jpeg_frame_size(data: &[u8]) -> Option<(u32, u32)> {
-    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
-        return None;
-    }
-
-    let mut pos = 2usize;
-    while pos + 3 < data.len() {
-        if data[pos] != 0xFF {
-            return None;
-        }
-
-        let marker = data[pos + 1];
-        // 填充字节与无长度字段的标记（RSTn / SOI）
-        if marker == 0xFF {
-            pos += 1;
-            continue;
-        }
-        if marker == 0xD8 || (0xD0..=0xD7).contains(&marker) {
-            pos += 2;
-            continue;
-        }
-        if marker == 0xDA || marker == 0xD9 {
-            return None;
-        }
-
-        let length = ((data[pos + 2] as usize) << 8) | (data[pos + 3] as usize);
-        if length < 2 || pos + 2 + length > data.len() {
-            return None;
-        }
-
-        // SOF0~SOF15，剔除 DHT(0xC4)、JPG(0xC8)、DAC(0xCC)
-        let is_frame_header =
-            (0xC0..=0xCF).contains(&marker) && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
-        if is_frame_header {
-            // SOF 段长字段本身可能是坏的：段长 2 只说明「恰好能读出段长」，随后直接读
-            // pos+5..pos+8 会越界 panic。SOF 的载荷至少 6 字节（精度 1 + 高 2 + 宽 2 +
-            // 分量数 1），所以先按 SOF 自己需要的长度校验再取值。
-            if length < 8 || pos + 9 > data.len() {
-                return None;
-            }
-
-            let height = ((data[pos + 5] as u32) << 8) | data[pos + 6] as u32;
-            let width = ((data[pos + 7] as u32) << 8) | data[pos + 8] as u32;
-            return Some((width, height));
-        }
-
-        pos += 2 + length;
-    }
-
-    None
+    crate::jpeg_segments::frame_size(data)
 }
 
 /// 把原图 EXIF 段对齐到导出结果：改写宽高、朝向归一为 1、丢掉缩略图链。

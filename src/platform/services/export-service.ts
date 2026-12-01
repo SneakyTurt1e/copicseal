@@ -17,7 +17,7 @@ const {
   getConfig,
   insertJpegExif,
   isNativeWindowAvailable,
-  saveImageDialog,
+  saveExportedFile,
   updateConfig,
   writeBinaryFile,
 } = platformRuntime;
@@ -399,13 +399,14 @@ async function saveBytes(
     return true;
   }
 
-  const filePath = await saveImageDialog(fileName, extension);
-  if (!filePath) {
+  // 对话框与落盘都在 Rust 侧完成：前端拿到任意路径也只是「用户选过的路径」，
+  // 不再需要一条能写任意位置的通道。
+  const savedPath = await saveExportedFile(Array.from(bytes), fileName, extension);
+  if (!savedPath) {
     // 用户在保存对话框里点了取消：这不是「导出成功」
     return false;
   }
 
-  await writeBinaryFile(filePath, Array.from(bytes));
   return true;
 }
 

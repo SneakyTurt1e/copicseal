@@ -6,12 +6,15 @@ mod exif;
 mod exiftool;
 mod font;
 mod fs;
+mod jpeg_segments;
 mod logo;
 mod plugin;
 mod rename;
 mod system;
 mod update;
 mod window;
+
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -34,6 +37,14 @@ pub fn run() {
             // 导出目录可能还没被创建过（默认目录是新建的，或者用户刚改过），
             // 先建出来，这样「打开」按钮和导出完成提示里的目录链接立刻可用
             let _ = std::fs::create_dir_all(&config.output.default_path);
+
+            // 资源协议（`asset://`）的访问范围：配置里已收成空表，这里只放行真正需要
+            // 预览的两个目录。以前配置是 `scope: ["**"]`——渲染进程能读整块磁盘。
+            let scope = app.asset_protocol_scope();
+            let _ = scope.allow_directory(&config.cache.directory, true);
+            if !config.output.default_path.trim().is_empty() {
+                let _ = scope.allow_directory(&config.output.default_path, true);
+            }
             // window::apply_main_window_frame_mode(app.handle(), &config.window_frame_mode)?;
 
             Ok(())
@@ -45,6 +56,7 @@ pub fn run() {
             fs::read_image_file,
             fs::list_image_files_in_directory,
             fs::write_file,
+            fs::save_export_file,
             fs::convert_heic_to_jpeg,
             fs::import_image_to_cache,
             fs::import_image_bytes_to_cache,

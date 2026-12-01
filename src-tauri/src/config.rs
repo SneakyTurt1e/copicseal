@@ -660,7 +660,7 @@ fn normalize_cache_config(cache: Option<CacheConfig>, save_directory: &str) -> C
     next
 }
 
-fn load_from_db(app: &tauri::AppHandle) -> Result<AppConfig, String> {
+pub(crate) fn load_from_db(app: &tauri::AppHandle) -> Result<AppConfig, String> {
     let conn = db::open_database(app)?;
     let defaults = AppConfig::default();
 

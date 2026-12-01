@@ -487,3 +487,16 @@ export function saveImageDialog(defaultPath: string, extension: string) {
     filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
   });
 }
+
+/**
+ * 弹保存对话框并落盘，整件事在 Rust 侧完成。
+ *
+ * 导出面板以前是「前端弹窗拿到路径 → 调 write_file 写」：那条路上 `write_file`
+ * 只能信任前端传来的任意路径，等于开了一个任意写的口子。现在对话框由 Rust 弹出、
+ * Rust 自己写，用户手选的位置不需要经过「路径是否可信」的判断。
+ *
+ * 返回用户最终选中的路径；用户取消返回 null。
+ */
+export function saveExportedFile(contents: number[], fileName: string, extension: string) {
+  return invoke<string | null>('save_export_file', { contents, fileName, extension });
+}
