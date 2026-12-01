@@ -42,8 +42,18 @@ pub fn run() {
             // 预览的两个目录。以前配置是 `scope: ["**"]`——渲染进程能读整块磁盘。
             let scope = app.asset_protocol_scope();
             let _ = scope.allow_directory(&config.cache.directory, true);
-            if !config.output.default_path.trim().is_empty() {
-                let _ = scope.allow_directory(&config.output.default_path, true);
+            // 导出目录、保存目录（自定义 Logo 与字体都放在 save_directory 下）以及
+            // 应用配置目录（Comark 模板素材）：这些都是应用自己的位置，预览要靠 asset://
+            for directory in [
+                config.output.default_path.as_str(),
+                config.save_directory.as_str(),
+            ] {
+                if !directory.trim().is_empty() {
+                    let _ = scope.allow_directory(directory, true);
+                }
+            }
+            if let Ok(config_dir) = app.path().app_config_dir() {
+                let _ = scope.allow_directory(&config_dir, true);
             }
             // window::apply_main_window_frame_mode(app.handle(), &config.window_frame_mode)?;
 
